@@ -85,7 +85,9 @@ async function extractPageItems(doc: Awaited<ReturnType<typeof loadPdfJsDocument
 
 const HEADER_LABELS = ['PERS.NO:', 'A/C QUAL:', 'RANK:', 'EFFECTIVE:', 'SYSDATE:']
 
-function findHeaderField(items: TextItem[], label: string): string {
+const DAY_COLUMN_HEADER = /^[0-9]{1,2}(MON|TUE|WED|THU|FRI|SAT|SUN)$/
+
+function findHeaderField(items: TextItem[], label: string, allowWrap = false): string {
   // Field values sit on the same line as their label, immediately to its
   // right — but another label (e.g. RANK: sharing A/C QUAL:'s line) can
   // follow on that same line, so stop collecting once one appears.
@@ -99,6 +101,24 @@ function findHeaderField(items: TextItem[], label: string): string {
     if (HEADER_LABELS.includes(it.str.trim())) break
     value.push(it.str)
   }
+
+  // A/C QUAL, listing every type rating, is the one field that can run long
+  // enough to wrap onto a second line directly below — indented to the
+  // same column, with no label of its own. Gated to just this field: the
+  // gap to a genuine wrap and the gap from EFFECTIVE/SYSDATE down to the
+  // day-of-week grid header turned out to be nearly the same size on a
+  // real slip, so a generic distance check alone mistook that grid row for
+  // a wrapped value and smuggled day columns into EFFECTIVE/SYSDATE.
+  if (allowWrap) {
+    const below = items.filter((it) => it.y < labelItem.y - 3 && it.x >= labelItem.x).sort((a, b) => b.y - a.y)
+    if (below.length && labelItem.y - below[0].y < 13) {
+      const wrapY = below[0].y
+      const wrapLine = below.filter((it) => Math.abs(it.y - wrapY) < 3).sort((a, b) => a.x - b.x)
+      const isRealWrap = !wrapLine.some((it) => HEADER_LABELS.includes(it.str.trim()) || DAY_COLUMN_HEADER.test(it.str.trim()))
+      if (isRealWrap) value.push(...wrapLine.map((it) => it.str))
+    }
+  }
+
   return value.join(' ').replace(/\s+/g, ' ').trim()
 }
 
@@ -287,7 +307,7 @@ export async function parseCrewScheduleSlip(bytes: ArrayBuffer): Promise<RosterD
   const items = await extractPageItems(doc, 1)
 
   const persNoLine = findHeaderField(items, 'PERS.NO:')
-  const acQual = findHeaderField(items, 'A/C QUAL:')
+  const acQual = findHeaderField(items, 'A/C QUAL:', true)
   const rank = findHeaderField(items, 'RANK:')
   const effective = findHeaderField(items, 'EFFECTIVE:')
   const sysdate = findHeaderField(items, 'SYSDATE:')
